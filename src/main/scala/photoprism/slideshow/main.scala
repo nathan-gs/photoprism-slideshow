@@ -10,6 +10,7 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
 
   val dsn = scala.util.Properties.envOrElse("DSN", "")
   val basePath = scala.util.Properties.envOrElse("BASE_PATH", "")
+  val cleanBasePath = basePath.stripSuffix("/")
   val interval = scala.util.Properties.envOrElse("INTERVAL", "10").toInt
   val photoprismUrl = scala.util.Properties.envOrElse("PHOTOPRISM_URL", "")
   val sqlRandomFunction = {
@@ -63,6 +64,10 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
               )
             ),
             tag("script")(raw(s"""
+              var activeJsonXhr = null;
+              var activeImgXhr = null;
+              var currentObjectUrl = null;
+
               function getAlbum() {
                 try {
                   var p = new URLSearchParams(location.search);
@@ -74,31 +79,89 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
                 return '';
               }
 
+              function applyPhoto(data, srcUrl, isObjectUrl) {
+                var img = new Image();
+                img.onload = function() {
+                  document.getElementById('title').innerText = data.title;
+                  document.getElementsByTagName('title')[0].innerText = data.title;
+                  document.getElementById('ts').innerText = data.taken_at;
+                  document.getElementById('photo').style.backgroundImage = 'url("' + srcUrl + '")';
+                  if (img.naturalWidth >= img.naturalHeight) {
+                    document.getElementById('photo').style.backgroundSize = '100% auto';
+                  } else {
+                    document.getElementById('photo').style.backgroundSize = 'auto 100%';
+                  }
+                  if (currentObjectUrl && currentObjectUrl !== srcUrl) {
+                    URL.revokeObjectURL(currentObjectUrl);
+                  }
+                  currentObjectUrl = isObjectUrl ? srcUrl : null;
+                };
+                img.onerror = function() {
+                  if (isObjectUrl) {
+                    URL.revokeObjectURL(srcUrl);
+                  }
+                };
+                img.src = srcUrl;
+              }
+
               function refreshImage() {
                 var album = getAlbum();
+                if (!album) return;
+                if (activeJsonXhr) {
+                  try { activeJsonXhr.abort(); } catch(e) {}
+                  activeJsonXhr = null;
+                }
+                if (activeImgXhr) {
+                  try { activeImgXhr.abort(); } catch(e) {}
+                  activeImgXhr = null;
+                }
+
                 var xhr = new XMLHttpRequest();
-                xhr.open('GET', './photo/random/' + album, true);
+                activeJsonXhr = xhr;
+                xhr.open('GET', '${cleanBasePath}/photo/random/' + album + '?_=' + new Date().getTime(), true);
+                xhr.timeout = 15000;
+                xhr.ontimeout = function() {
+                  console.log('Metadata request timed out');
+                  if (activeJsonXhr === xhr) activeJsonXhr = null;
+                };
+                xhr.onerror = function() {
+                  if (activeJsonXhr === xhr) activeJsonXhr = null;
+                };
                 xhr.onreadystatechange = function() {
                   if (xhr.readyState !== 4) return;
+                  if (activeJsonXhr === xhr) activeJsonXhr = null;
                   if (xhr.status !== 200) {
-                    console.log('Error: ' + xhr.status);
+                    if (xhr.status !== 0) console.log('Error: ' + xhr.status);
                     return;
                   }
                   try {
                     var data = JSON.parse(xhr.responseText);
-                    var img = new Image();
-                    img.onload = function() {
-                      document.getElementById('title').innerText = data.title;
-                      document.getElementsByTagName('title')[0].innerText = data.title;
-                      document.getElementById('ts').innerText = data.taken_at;
-                      document.getElementById('photo').style.backgroundImage = 'url("' + data.photo + '")';
-                      if (img.naturalWidth >= img.naturalHeight) {
-                        document.getElementById('photo').style.backgroundSize = '100% auto';
-                      } else {
-                        document.getElementById('photo').style.backgroundSize = 'auto 100%';
-                      }
-                    };
-                    img.src = data.photo;
+                    if (!data.photo || data.title === 'INVALID PHOTO') return;
+
+                    if (window.URL && URL.createObjectURL) {
+                      var imgXhr = new XMLHttpRequest();
+                      activeImgXhr = imgXhr;
+                      imgXhr.open('GET', data.photo, true);
+                      imgXhr.responseType = 'blob';
+                      imgXhr.timeout = 25000;
+                      imgXhr.ontimeout = function() {
+                        console.log('Image download timed out');
+                        if (activeImgXhr === imgXhr) activeImgXhr = null;
+                      };
+                      imgXhr.onerror = function() {
+                        if (activeImgXhr === imgXhr) activeImgXhr = null;
+                      };
+                      imgXhr.onload = function() {
+                        if (activeImgXhr === imgXhr) activeImgXhr = null;
+                        if (imgXhr.status === 200 && imgXhr.response) {
+                          var objUrl = URL.createObjectURL(imgXhr.response);
+                          applyPhoto(data, objUrl, true);
+                        }
+                      };
+                      imgXhr.send();
+                    } else {
+                      applyPhoto(data, data.photo, false);
+                    }
                   } catch(e) {
                     console.log('Parse error: ' + e);
                   }
@@ -106,6 +169,7 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
                 xhr.send();
               }
 
+              window.addEventListener('hashchange', refreshImage);
               window.addEventListener('load', function() {
                 refreshImage();
                 setInterval(refreshImage, ${interval} * 1000);
@@ -114,7 +178,10 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
           )
         )
       ),
-      headers = Seq("Content-Type" -> "text/html; charset=UTF-8")
+      headers = Seq(
+        "Content-Type" -> "text/html; charset=UTF-8",
+        "Cache-Control" -> "no-cache"
+      )
     )
   }
 
@@ -138,15 +205,17 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
           AND a.album_category IN (${input(0)}, ${input(1)}, ${input(2)}, ${input(3)}, ${input(4)}, ${input(5)}, ${input(6)}) 
           AND p.photo_type = 'image'        
           ORDER BY RAND() LIMIT 1""".read[Photo]).headOption.getOrElse(Photo("INVALID_PHOTO","INVALID PHOTO","","",""))
+      val payload = ujson.Obj(
+        "photo" -> s"${photoprismUrl}/api/v1/t/${photo.fileHash}/slideshow/fit_1920/",
+        "title" -> photo.title,
+        "taken_at" -> photo.takenAt
+      )
       cask.Response(
-        s"""
-        {
-          "photo": "${photoprismUrl}/api/v1/t/${photo.fileHash}/slideshow/fit_1920/",
-          "title": "${photo.title}",
-          "taken_at": "${photo.takenAt}"
-        }
-        """,
-        headers = Seq("Content-Type" -> "application/json")
+        ujson.write(payload),
+        headers = Seq(
+          "Content-Type" -> "application/json; charset=UTF-8",
+          "Cache-Control" -> "no-store, no-cache, must-revalidate"
+        )
       )    
   }
 
