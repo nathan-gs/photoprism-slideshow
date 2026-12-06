@@ -23,7 +23,7 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
   val ds = new sq.DataSource(() => sq.Connection(DriverManager.getConnection(dsn)))
 
   @cask.get(s"$basePath")
-  def index() = {
+  def index(album: Option[String] = None, albums: Option[String] = None) = {
     cask.Response(
       doctype("html")(
         html(
@@ -118,7 +118,7 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
 
                 var xhr = new XMLHttpRequest();
                 activeJsonXhr = xhr;
-                xhr.open('GET', '${cleanBasePath}/photo/random/' + album + '?_=' + new Date().getTime(), true);
+                xhr.open('GET', '${cleanBasePath}/photo/random/' + album, true);
                 xhr.timeout = 15000;
                 xhr.ontimeout = function() {
                   console.log('Metadata request timed out');
