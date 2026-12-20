@@ -12,6 +12,7 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
   val basePath = scala.util.Properties.envOrElse("BASE_PATH", "")
   val cleanBasePath = basePath.stripSuffix("/")
   val interval = scala.util.Properties.envOrElse("INTERVAL", "10").toInt
+  val refreshIntervalMs = scala.util.Properties.envOrElse("REFRESH_INTERVAL", "1800").toLong * 1000L
   val photoprismUrl = scala.util.Properties.envOrElse("PHOTOPRISM_URL", "")
   val sqlRandomFunction = {
     if (dsn.contains("mysql"))
@@ -21,6 +22,17 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
   }
 
   val ds = new sq.DataSource(() => sq.Connection(DriverManager.getConnection(dsn)))
+
+  private val InvalidPhoto = Photo("INVALID_PHOTO", "INVALID PHOTO", "", "", "")
+
+  private final class CategoryBag {
+    val queue: scala.collection.mutable.Queue[Photo] = scala.collection.mutable.Queue.empty
+    val seen: scala.collection.mutable.Set[String] = scala.collection.mutable.Set.empty
+    var lastUid: Option[String] = None
+    var lastSyncMillis: Long = 0L
+  }
+
+  private val bags: scala.collection.mutable.Map[String, CategoryBag] = scala.collection.mutable.Map.empty
 
   @cask.get(s"$basePath")
   def index(album: Option[String] = None, albums: Option[String] = None) = {
@@ -187,13 +199,12 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
 
   
 
-  private def fetchRandomPhoto(categories: String): Photo = {
+  private def fetchMatchingPhotos(categoriesList: List[String]): List[Photo] = {
     // Ugly hack for IN condition
-    val categoriesList = categories.split(",").map(_.trim).filter(_.nonEmpty).toList
     val input = (0 to 6).map(i => categoriesList.lift(i).getOrElse("TO_BE_IGNORED"))
 
     ds.run:
-      (sql"""
+      sql"""
           select p.photo_uid as uid, p.photo_title as title, p.photo_type, f.file_hash, p.taken_at
           from photos p
           INNER JOIN files f ON f.photo_uid = p.photo_uid AND f.file_primary = 1
@@ -211,8 +222,59 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
               AND a.album_type = 'album'
               AND a.album_category IN (${input(0)}, ${input(1)}, ${input(2)}, ${input(3)}, ${input(4)}, ${input(5)}, ${input(6)})
             )
-          )
-          ORDER BY RAND() LIMIT 1""".read[Photo]).headOption.getOrElse(Photo("INVALID_PHOTO","INVALID PHOTO","","",""))
+          )""".read[Photo].toList
+  }
+
+  private def fetchRandomPhoto(categories: String): Photo = {
+    val categoriesList = categories.split(",").map(_.trim).filter(_.nonEmpty).distinct.toList
+    val key = categoriesList.sorted.mkString(",")
+    val bag = bags.synchronized {
+      bags.getOrElseUpdate(key, new CategoryBag)
+    }
+
+    bag.synchronized {
+      val now = System.currentTimeMillis()
+      val needsSync = bag.queue.isEmpty || (now - bag.lastSyncMillis) >= refreshIntervalMs
+      if (needsSync) {
+        try {
+          val allPhotos = fetchMatchingPhotos(categoriesList)
+          bag.lastSyncMillis = now
+          if (allPhotos.isEmpty) {
+            bag.queue.clear()
+            bag.seen.clear()
+          } else {
+            val validUids = allPhotos.iterator.map(_.uid).toSet
+            bag.seen.filterInPlace(validUids.contains)
+            val unseen = allPhotos.filterNot(p => bag.seen.contains(p.uid))
+            val nextBatch =
+              if (unseen.nonEmpty) {
+                scala.util.Random.shuffle(unseen)
+              } else {
+                bag.seen.clear()
+                val shuffled = scala.util.Random.shuffle(allPhotos)
+                if (shuffled.size > 1 && bag.lastUid.contains(shuffled.head.uid))
+                  shuffled.tail :+ shuffled.head
+                else
+                  shuffled
+              }
+            bag.queue.clear()
+            bag.queue.enqueueAll(nextBatch)
+          }
+        } catch {
+          case e: Exception if bag.queue.nonEmpty =>
+            Console.err.println(s"Failed to refresh photo bag for '$key', serving cached queue: ${e.getMessage}")
+        }
+      }
+
+      if (bag.queue.isEmpty) {
+        InvalidPhoto
+      } else {
+        val photo = bag.queue.dequeue()
+        bag.seen += photo.uid
+        bag.lastUid = Some(photo.uid)
+        photo
+      }
+    }
   }
 
   @cask.get(s"$basePath/photo/random/:categories")
