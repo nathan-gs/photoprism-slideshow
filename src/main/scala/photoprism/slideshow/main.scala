@@ -187,91 +187,89 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
 
   
 
-  @cask.get(s"$basePath/photo/random/:categories")
-  def randomPhoto(categories: String) = {
-    
+  private def fetchRandomPhoto(categories: String): Photo = {
     // Ugly hack for IN condition
     val categoriesList = categories.split(",").map(_.trim).filter(_.nonEmpty).toList
-    val input = (0 to 6).map(i => categoriesList.lift(i).getOrElse("TO_BE_IGNORED"))   
-    
+    val input = (0 to 6).map(i => categoriesList.lift(i).getOrElse("TO_BE_IGNORED"))
+
     ds.run:
-      val photo = (sql"""
+      (sql"""
           select p.photo_uid as uid, p.photo_title as title, p.photo_type, f.file_hash, p.taken_at
-          from files f
-          INNER JOIN photos p ON p.photo_uid = f.photo_uid
-          INNER JOIN photos_albums pa ON pa.photo_uid = p.photo_uid
-          INNER JOIN albums a ON a.album_uid = pa.album_uid
-          WHERE a.album_type = 'album' 
-          AND a.album_category IN (${input(0)}, ${input(1)}, ${input(2)}, ${input(3)}, ${input(4)}, ${input(5)}, ${input(6)}) 
-          AND p.photo_type = 'image'        
+          from photos p
+          INNER JOIN files f ON f.photo_uid = p.photo_uid AND f.file_primary = 1
+          WHERE p.photo_type IN ('image', 'live', 'raw')
+          AND p.deleted_at IS NULL
+          AND f.deleted_at IS NULL
+          AND f.file_missing = 0
+          AND (
+            p.photo_favorite = 1
+            OR EXISTS (
+              SELECT 1
+              FROM photos_albums pa
+              INNER JOIN albums a ON a.album_uid = pa.album_uid
+              WHERE pa.photo_uid = p.photo_uid
+              AND a.album_type = 'album'
+              AND a.album_category IN (${input(0)}, ${input(1)}, ${input(2)}, ${input(3)}, ${input(4)}, ${input(5)}, ${input(6)})
+            )
+          )
           ORDER BY RAND() LIMIT 1""".read[Photo]).headOption.getOrElse(Photo("INVALID_PHOTO","INVALID PHOTO","","",""))
-      val payload = ujson.Obj(
-        "photo" -> s"${photoprismUrl}/api/v1/t/${photo.fileHash}/slideshow/fit_1920/",
-        "title" -> photo.title,
-        "taken_at" -> photo.takenAt
+  }
+
+  @cask.get(s"$basePath/photo/random/:categories")
+  def randomPhoto(categories: String) = {
+    val photo = fetchRandomPhoto(categories)
+    val payload = ujson.Obj(
+      "photo" -> s"${photoprismUrl}/api/v1/t/${photo.fileHash}/slideshow/fit_1920/",
+      "title" -> photo.title,
+      "taken_at" -> photo.takenAt
+    )
+    cask.Response(
+      ujson.write(payload),
+      headers = Seq(
+        "Content-Type" -> "application/json; charset=UTF-8",
+        "Cache-Control" -> "no-store, no-cache, must-revalidate"
       )
-      cask.Response(
-        ujson.write(payload),
-        headers = Seq(
-          "Content-Type" -> "application/json; charset=UTF-8",
-          "Cache-Control" -> "no-store, no-cache, must-revalidate"
-        )
-      )    
+    )
   }
 
   @cask.get(s"$basePath/random/:categories")
   def random(categories: String) = {
-    
-    // Ugly hack for IN condition
-    val categoriesList = categories.split(",").map(_.trim).filter(_.nonEmpty).toList
-    val input = (0 to 6).map(i => categoriesList.lift(i).getOrElse("TO_BE_IGNORED"))   
-     
-    ds.run:
-      val photo = (sql"""
-          select p.photo_uid as uid, p.photo_title as title, p.photo_type, f.file_hash, p.taken_at
-          from files f
-          INNER JOIN photos p ON p.photo_uid = f.photo_uid
-          INNER JOIN photos_albums pa ON pa.photo_uid = p.photo_uid
-          INNER JOIN albums a ON a.album_uid = pa.album_uid
-          WHERE a.album_type = 'album' 
-          AND a.album_category IN (${input(0)}, ${input(1)}, ${input(2)}, ${input(3)}, ${input(4)}, ${input(5)}, ${input(6)}) 
-          AND p.photo_type = 'image'        
-          ORDER BY RAND() LIMIT 1""".read[Photo]).headOption.getOrElse(Photo("INVALID_PHOTO","INVALID PHOTO","","",""))
-      cask.Response(
-        doctype("html")(
-          html(
-            head(
-              tag("title")(s"${photo.title} - Photoprism Slideshow"),
-              tag("style")(raw(s"""
-                body {
-                  margin: 0;
-                  padding: 0;
-                  background: url("${photoprismUrl}/api/v1/t/${photo.fileHash}/slideshow/fit_1920/") no-repeat top center fixed grey;
-                  background-size: contain;
-                }           
-                #title {
-                  position: absolute;
-                  bottom: 0;
-                  left: 0;
-                  right: 0;
-                  color: white;
-                  padding: 1em;
-                  font-family: sans-serif;
-                }   
-                """)),
-              meta(name:="viewport", content:="width=device-width, initial-scale=1"),
-              meta(name:="redirect", content:=s"${interval}; url=${basePath}/random/${categories}", httpEquiv:="refresh"),
-            ),
-            body(
-              div(id:="title")(
-                h1(photo.title),
-                p(photo.takenAt)
-              )
+    val photo = fetchRandomPhoto(categories)
+    cask.Response(
+      doctype("html")(
+        html(
+          head(
+            tag("title")(s"${photo.title} - Photoprism Slideshow"),
+            tag("style")(raw(s"""
+              body {
+                margin: 0;
+                padding: 0;
+                background: url("${photoprismUrl}/api/v1/t/${photo.fileHash}/slideshow/fit_1920/") no-repeat top center fixed grey;
+                background-size: contain;
+              }           
+              #title {
+                position: absolute;
+                bottom: 0;
+                left: 0;
+                right: 0;
+                color: white;
+                padding: 1em;
+                font-family: sans-serif;
+              }   
+              """)),
+            meta(name:="viewport", content:="width=device-width, initial-scale=1"),
+            meta(name:="redirect", content:=s"${interval}; url=${basePath}/random/${categories}", httpEquiv:="refresh"),
+          ),
+          body(
+            div(id:="title")(
+              h1(photo.title),
+              p(photo.takenAt)
             )
           )
-        ),
-        headers = Seq("Content-Type" -> "text/html; charset=UTF-8")
-      )
+        )
+      ),
+      headers = Seq("Content-Type" -> "text/html; charset=UTF-8")
+    )
   }
 
   override def debugMode = true
