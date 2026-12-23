@@ -210,6 +210,7 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
           INNER JOIN files f ON f.photo_uid = p.photo_uid AND f.file_primary = 1
           WHERE p.photo_type IN ('image', 'live', 'raw')
           AND p.deleted_at IS NULL
+          AND p.photo_private = 0
           AND f.deleted_at IS NULL
           AND f.file_missing = 0
           AND (
