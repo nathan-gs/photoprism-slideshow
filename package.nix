@@ -4,7 +4,7 @@ sbt.lib.mkSbtDerivation {
   inherit pkgs;
 
   pname = "photoprism-slideshow";
-  version = "0.4.1";
+  version = "0.4.2";
 
   depsSha256 = "sha256-purjtrp38Pwanvhbn7J4DlY9oxvDSic5GhYnXOyCtE8=";
   

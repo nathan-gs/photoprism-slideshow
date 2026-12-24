@@ -220,7 +220,11 @@ object PhotoprismSlideshowApp extends cask.MainRoutes{
               FROM photos_albums pa
               INNER JOIN albums a ON a.album_uid = pa.album_uid
               WHERE pa.photo_uid = p.photo_uid
+              AND COALESCE(pa.hidden, 0) = 0
+              AND COALESCE(pa.missing, 0) = 0
               AND a.album_type = 'album'
+              AND a.deleted_at IS NULL
+              AND COALESCE(a.album_private, 0) = 0
               AND a.album_category IN (${input(0)}, ${input(1)}, ${input(2)}, ${input(3)}, ${input(4)}, ${input(5)}, ${input(6)})
             )
           )""".read[Photo].toList
